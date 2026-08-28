@@ -41,7 +41,7 @@ Theme files can also live in a `themes/` subdirectory; multiple `.toml` themes a
 > The theme switcher only persists the selected theme in **release** mode. In debug, the chosen theme is not saved between sessions.
 
 > **Warning**  
-> End-users are expected to supply their own `api_id` and `api_hash` when possible. [telegram.toml.md](docs/configuration/telegram.toml.md) has more on this.
+> End-users must supply their own `api_id` and `api_hash`: the shipped `telegram.toml` leaves them empty and `tgt` exits with instructions if they are missing. [telegram.toml.md](docs/configuration/telegram.toml.md) has more on this.
 
 ## Default keybindings
 

@@ -190,9 +190,13 @@ jobs:
         run: |
           mkdir pkg-config
           cd pkg-config
-          curl -kLSsO http://ftp.gnome.org/pub/gnome/binaries/win32/dependencies/pkg-config_0.26-1_win32.zip
-          curl -kLSsO http://ftp.gnome.org/pub/gnome/binaries/win32/glib/2.28/glib_2.28.8-1_win32.zip
-          curl -kLSsO http://ftp.gnome.org/pub/gnome/binaries/win32/dependencies/gettext-runtime_0.18.1.1-2_win32.zip
+          # These archives are unpacked into the build environment, so they must not be fetched
+          # over plaintext HTTP or with certificate verification disabled (-k): anyone on the path
+          # to the mirror could otherwise substitute the DLLs that end up in the build.
+          # TODO: pin the SHA-256 of each archive and verify it here.
+          curl --proto '=https' --tlsv1.2 -fLSsO https://download.gnome.org/binaries/win32/dependencies/pkg-config_0.26-1_win32.zip
+          curl --proto '=https' --tlsv1.2 -fLSsO https://download.gnome.org/binaries/win32/glib/2.28/glib_2.28.8-1_win32.zip
+          curl --proto '=https' --tlsv1.2 -fLSsO https://download.gnome.org/binaries/win32/dependencies/gettext-runtime_0.18.1.1-2_win32.zip
           unzip -q pkg-config_0.26-1_win32.zip -d pkg-config_0.26-1_win32
           unzip -q glib_2.28.8-1_win32.zip -d glib_2.28.8-1_win32
           unzip -q gettext-runtime_0.18.1.1-2_win32.zip -d gettext-runtime_0.18.1.1-2_win32

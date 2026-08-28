@@ -19,7 +19,7 @@ pub enum ProxyType {
     Mtproto,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 /// The proxy configuration.
 pub struct ProxyConfig {
     /// Proxy type.
@@ -36,6 +36,36 @@ pub struct ProxyConfig {
     pub http_only: bool,
     /// MTProto proxy only: hex-encoded secret (empty if unused).
     pub secret: String,
+}
+
+/// Debug output with the credentials redacted: this struct is logged at startup (and reachable
+/// from `AppContext`'s derived `Debug`), and the log file is long-lived on disk.
+impl std::fmt::Debug for ProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyConfig")
+            .field("type", &self.r#type)
+            .field("server", &self.server)
+            .field("port", &self.port)
+            .field("username", &Redacted(&self.username))
+            .field("password", &Redacted(&self.password))
+            .field("http_only", &self.http_only)
+            .field("secret", &Redacted(&self.secret))
+            .finish()
+    }
+}
+
+/// Placeholder written in place of a secret. It distinguishes "not set" from "set" so the logs
+/// stay useful for debugging configuration problems without carrying the value itself.
+struct Redacted<'a>(&'a str);
+
+impl std::fmt::Debug for Redacted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_empty() {
+            f.write_str("<unset>")
+        } else {
+            f.write_str("<redacted>")
+        }
+    }
 }
 
 impl From<ProxyRaw> for ProxyConfig {
@@ -57,7 +87,7 @@ impl From<ProxyRaw> for ProxyConfig {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 /// The telegram configuration.
 pub struct TelegramConfig {
     /// The API ID.
@@ -89,6 +119,28 @@ pub struct TelegramConfig {
     /// Optional proxy configuration.
     pub proxy: Option<ProxyConfig>,
 }
+/// Debug output with the API hash redacted. `TelegramConfig` is logged at startup and is also
+/// reachable from `AppContext`'s derived `Debug`, so the derived implementation would write the
+/// API hash (and, through `ProxyConfig`, the proxy password) into the log file on every run.
+impl std::fmt::Debug for TelegramConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelegramConfig")
+            .field("api_id", &self.api_id)
+            .field("api_hash", &Redacted(&self.api_hash))
+            .field("database_dir", &self.database_dir)
+            .field("use_file_database", &self.use_file_database)
+            .field("use_chat_info_database", &self.use_chat_info_database)
+            .field("use_message_database", &self.use_message_database)
+            .field("system_language_code", &self.system_language_code)
+            .field("device_model", &self.device_model)
+            .field("verbosity_level", &self.verbosity_level)
+            .field("log_path", &self.log_path)
+            .field("redirect_stderr", &self.redirect_stderr)
+            .field("proxy", &self.proxy)
+            .finish()
+    }
+}
+
 /// The telegram configuration implementation.
 impl TelegramConfig {
     /// Get the default telegram configuration.
@@ -132,8 +184,12 @@ impl ConfigFile for TelegramConfig {
                     } else {
                         utils::tgt_data_dir().unwrap().join(&database_dir)
                     };
-                    if !abs.exists() {
-                        std::fs::create_dir_all(&abs).unwrap();
+                    // 0700: the TDLib database holds the authorization key and the message cache.
+                    if let Err(e) = utils::create_private_dir(&abs) {
+                        tracing::error!(
+                            "Failed to create database directory {}: {e}",
+                            abs.display()
+                        );
                     }
                     self.database_dir = abs.to_string_lossy().to_string();
                 }
@@ -248,12 +304,15 @@ impl From<TelegramRaw> for TelegramConfig {
             )
         };
 
-        if !Path::new(&database_dir).exists() {
-            std::fs::create_dir_all(&database_dir).unwrap();
+        // 0700: the TDLib database holds the authorization key and the message cache.
+        if let Err(e) = utils::create_private_dir(Path::new(&database_dir)) {
+            tracing::error!("Failed to create database directory {database_dir}: {e}");
         }
         if let Some(parent) = PathBuf::from(&log_path).parent() {
             if !parent.exists() {
-                std::fs::create_dir_all(parent).unwrap();
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    tracing::error!("Failed to create log directory {}: {e}", parent.display());
+                }
             }
         }
 
@@ -266,18 +325,23 @@ impl From<TelegramRaw> for TelegramConfig {
             }
         });
 
+        // Every field falls back to a usable default: a `telegram.toml` that is missing a key must
+        // not abort the process. A missing api_id/api_hash is reported as a readable error later,
+        // when the Telegram client is set up.
         Self {
-            api_id: raw.api_id.unwrap(),
-            api_hash: raw.api_hash.unwrap(),
+            api_id: raw.api_id.unwrap_or_default(),
+            api_hash: raw.api_hash.unwrap_or_default(),
             database_dir,
-            use_file_database: raw.use_file_database.unwrap(),
-            use_chat_info_database: raw.use_chat_info_database.unwrap(),
-            use_message_database: raw.use_message_database.unwrap(),
-            system_language_code: raw.system_language_code.unwrap(),
-            device_model: raw.device_model.unwrap(),
-            verbosity_level: raw.verbosity_level.unwrap(),
+            use_file_database: raw.use_file_database.unwrap_or(true),
+            use_chat_info_database: raw.use_chat_info_database.unwrap_or(true),
+            use_message_database: raw.use_message_database.unwrap_or(true),
+            system_language_code: raw
+                .system_language_code
+                .unwrap_or_else(|| "en".to_string()),
+            device_model: raw.device_model.unwrap_or_else(|| "Desktop".to_string()),
+            verbosity_level: raw.verbosity_level.unwrap_or(2),
             log_path,
-            redirect_stderr: raw.redirect_stderr.unwrap(),
+            redirect_stderr: raw.redirect_stderr.unwrap_or(false),
             proxy,
         }
     }
@@ -295,9 +359,33 @@ mod tests {
 
     #[test]
     fn test_telegram_config_default() {
+        // The shipped config must not carry credentials: every user registers their own at
+        // https://my.telegram.org, otherwise all installations share one api_id.
         let telegram_config = TelegramConfig::default();
-        assert_eq!(telegram_config.api_id, "94575");
-        assert_eq!(telegram_config.api_hash, "a3406de8d171bb422bb6ddf3bbd800e2");
+        assert_eq!(telegram_config.api_id, "");
+        assert_eq!(telegram_config.api_hash, "");
+    }
+
+    #[test]
+    fn test_telegram_config_debug_redacts_secrets() {
+        let mut config = TelegramConfig::default();
+        config.api_hash = "a3406de8d171bb422bb6ddf3bbd800e2".to_string();
+        config.proxy = Some(ProxyConfig {
+            r#type: ProxyType::Socks5,
+            server: "10.0.0.1".into(),
+            port: 1080,
+            username: "user".into(),
+            password: "hunter2".into(),
+            http_only: false,
+            secret: "deadbeef".into(),
+        });
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("a3406de8d171bb422bb6ddf3bbd800e2"));
+        assert!(!debug.contains("hunter2"));
+        assert!(!debug.contains("deadbeef"));
+        assert!(debug.contains("<redacted>"));
+        // Non-secret fields stay visible so the log line remains useful.
+        assert!(debug.contains("10.0.0.1"));
     }
 
     #[test]

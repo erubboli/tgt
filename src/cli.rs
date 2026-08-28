@@ -39,7 +39,7 @@ impl CliArgs {
     }
 }
 
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 /// The Telegram commands.
 pub struct TelegramCli {
     #[arg(
@@ -60,6 +60,17 @@ pub struct TelegramCli {
         help = "Send a message to a chat"
     )]
     send_message: Option<Vec<String>>,
+}
+
+/// Debug output without the message body. `CliArgs` is logged at startup, and `--send-message`
+/// carries both a chat name and the message text, which must not be written to the log file.
+impl std::fmt::Debug for TelegramCli {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelegramCli")
+            .field("logout", &self.logout)
+            .field("send_message", &self.send_message.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl TelegramCli {

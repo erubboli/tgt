@@ -3,10 +3,15 @@
 ## Default telegram configuration
 
 ```toml
-# Application identifier for Telegram API access, which can be obtained at https:my.telegram.org
-api_id = "94575"
-# Application identifier hash for Telegram API access, which can be obtained at https:my.telegram.org
-api_hash = "a3406de8d171bb422bb6ddf3bbd800e2"
+# Application identifier for Telegram API access. Register your own at https://my.telegram.org
+# (API development tools) and paste the values below, or export API_ID / API_HASH in the
+# environment and set take_api_id_from_telegram_config = false in app.toml.
+# These are deliberately empty: a credential shared by every installation means shared rate limits,
+# and one abusive user can get the application blocked for everyone.
+api_id = ""
+# Application identifier hash for Telegram API access, obtained together with api_id above.
+# This file may hold secrets, so tgt writes it with owner-only permissions (0600 on Unix).
+api_hash = ""
 # The path to the directory for the persistent database; if empty, the current working directory will be used
 # If is not overridden, the database will be in the `tgt` directory.
 # In Linux and MacOS, the path is:
@@ -44,6 +49,28 @@ log_path = ".data/tdlib_rs/tdlib_rs.log"
 # Pass true to additionally redirect stderr to the log file. Ignored on Windows
 redirect_stderr = false
 ```
+
+## Credentials
+
+`api_id` and `api_hash` ship empty: `tgt` used to default to a credential pair shared by every
+installation, which means shared rate limits and a single point of failure if it is ever
+restricted. Register an application at <https://my.telegram.org> (API development tools) and either
+fill the two fields in, or export `API_ID` and `API_HASH` and set
+`take_api_id_from_telegram_config` / `take_api_hash_from_telegram_config` to `false` in `app.toml`.
+Starting `tgt` without credentials prints these instructions and exits.
+
+Because this file can hold the API hash (and a proxy password), `tgt` writes it — and the config
+directory around it — with owner-only permissions on Unix (0600 / 0700).
+
+## Local database encryption
+
+The TDLib database in the data directory holds the authorization key and the cached messages. On
+the first successful login `tgt` generates a random key, encrypts that database with it, and stores
+the key as `db_key` in the config directory (mode 0600), separate from the data it protects.
+Existing installations are migrated in place at the next login, with no re-authentication.
+
+Deleting `db_key` makes the database unreadable: remove the data directory (`tgt clear --data`) and
+log in again to start a fresh session.
 
 ## Custom configuration
 

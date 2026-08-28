@@ -1,5 +1,6 @@
 use crate::action::Action;
 use crate::event::Event;
+use crate::utils;
 use crate::{app_context::AppContext, tg::ordered_chat::OrderedChat};
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,10 +132,11 @@ impl TgBackend {
         &self,
         username: String,
     ) -> Result<tdlib_rs::types::Chats, tdlib_rs::types::Error> {
-        match functions::search_chats(username.clone(), 50, self.client_id).await {
+        match functions::search_chats(username, 50, self.client_id).await {
             Ok(tdlib_rs::enums::Chats::Chats(chats)) => Ok(chats),
             Err(e) => {
-                tracing::error!("Failed to search chats: {:?} with query: {}", e, username);
+                // The query is what the user typed (often a contact name): keep it out of the log.
+                tracing::error!("Failed to search chats: {:?}", e);
                 Err(e)
             }
         }
@@ -386,10 +388,7 @@ impl TgBackend {
             .tg_context()
             .set_reply_message_i64(-1, "".to_string());
 
-        self.app_context
-            .action_tx()
-            .send(Action::HideChatWindowReply)
-            .unwrap();
+        let _ = self.app_context.action_tx().send(Action::HideChatWindowReply);
 
         let text = InputMessageContent::InputMessageText(InputMessageText {
             text: tdlib_rs::types::FormattedText {
@@ -420,10 +419,7 @@ impl TgBackend {
             .tg_context()
             .set_reply_message_i64(-1, "".to_string());
 
-        self.app_context
-            .action_tx()
-            .send(Action::HideChatWindowReply)
-            .unwrap();
+        let _ = self.app_context.action_tx().send(Action::HideChatWindowReply);
 
         let input_file = InputFileLocal { path: file_path };
 
@@ -590,42 +586,89 @@ impl TgBackend {
         }
     }
 
+    /// Encrypt the local TDLib database (authorization key + message cache) and persist the key.
+    ///
+    /// The key is applied here rather than through `setTdlibParameters` because installations
+    /// created before this existed hold an unencrypted database: passing a key up front would make
+    /// TDLib refuse to open it. `setDatabaseEncryptionKey` re-encrypts in place, so the migration
+    /// is transparent and happens once. The key lives in the config directory, mode 0600, so that
+    /// copying or syncing the data directory alone does not carry the key with it.
+    async fn setup_database_encryption_key(&self) {
+        // Creating the config directory also restricts it to the owner (0700).
+        if let Err(e) = utils::tgt_config_dir() {
+            tracing::error!("Cannot create the config directory for the database key: {e}");
+            return;
+        }
+        let key_path = match utils::tgt_database_key_path() {
+            Ok(path) => path,
+            Err(e) => {
+                tracing::error!("Cannot resolve the database key path: {e}");
+                return;
+            }
+        };
+        if key_path.exists() {
+            return;
+        }
+
+        let mut raw_key = [0u8; 32];
+        if let Err(e) = getrandom::getrandom(&mut raw_key) {
+            tracing::error!("Cannot generate a database encryption key: {e}");
+            return;
+        }
+        // TDLib's JSON interface represents `bytes` fields as base64.
+        let key = utils::base64_encode(&raw_key);
+
+        match functions::set_database_encryption_key(key.clone(), self.client_id).await {
+            Ok(_) => match utils::write_private(&key_path, key.as_bytes()) {
+                Ok(()) => tracing::info!(
+                    "Local database encrypted; key stored at {} (owner only)",
+                    key_path.display()
+                ),
+                Err(e) => {
+                    // The database is encrypted with a key we could not store: undo it rather than
+                    // leaving behind a database that nothing can open on the next start.
+                    tracing::error!("Failed to store the database key: {e}; reverting encryption");
+                    if let Err(e) =
+                        functions::set_database_encryption_key(String::new(), self.client_id).await
+                    {
+                        tracing::error!("Failed to revert database encryption: {e:?}");
+                    }
+                }
+            },
+            Err(e) => tracing::error!("Failed to encrypt the local database: {e:?}"),
+        }
+    }
+
     #[allow(clippy::await_holding_lock)]
     pub async fn handle_authorization_state(&mut self) {
         tracing::info!("Handling authorization state");
         let telegram_config = self.app_context.telegram_config();
-        let api_id: i32 = {
-            if !self
-                .app_context
-                .app_config()
-                .take_api_id_from_telegram_config
-            {
-                // `env!("API_ID").parse().unwrap()` generates a compile time error
-                if let Ok(api_id) = std::env::var("API_ID") {
-                    api_id.parse().unwrap()
-                } else {
-                    tracing::error!("API_ID not found in environment");
-                    "-1".parse().unwrap() // This will throw the tdlib-rs error message
-                }
-            } else {
-                telegram_config.api_id.parse().unwrap()
-            }
+        // `env!("API_ID")` generates a compile time error, so the environment is read at runtime.
+        let api_id_raw: String = if self
+            .app_context
+            .app_config()
+            .take_api_id_from_telegram_config
+        {
+            telegram_config.api_id.clone()
+        } else {
+            std::env::var("API_ID").unwrap_or_default()
         };
-        let api_hash: String = {
-            if !self
-                .app_context
-                .app_config()
-                .take_api_hash_from_telegram_config
-            {
-                // `env!("API_HASH").into()` generates a compile time error
-                if let Ok(api_hash) = std::env::var("API_HASH") {
-                    api_hash
-                } else {
-                    tracing::error!("API_HASH not found in environment");
-                    "".into() // This will throw the tdlib-rs error message
-                }
-            } else {
-                telegram_config.api_hash.clone()
+        let api_hash: String = if self
+            .app_context
+            .app_config()
+            .take_api_hash_from_telegram_config
+        {
+            telegram_config.api_hash.clone()
+        } else {
+            std::env::var("API_HASH").unwrap_or_default()
+        };
+        // A malformed api_id used to panic here; missing credentials used to fall through to an
+        // opaque TDLib error. Both now stop with instructions instead.
+        let api_id: i32 = match api_id_raw.trim().parse::<i32>() {
+            Ok(id) if id > 0 && !api_hash.trim().is_empty() => id,
+            _ => {
+                tracing::error!("Missing or invalid Telegram API credentials");
+                exit_missing_api_credentials();
             }
         };
         let database_dir = telegram_config.database_dir.clone();
@@ -636,6 +679,11 @@ impl TgBackend {
         let system_language_code = telegram_config.system_language_code.clone();
         let device_model = telegram_config.device_model.clone();
         let proxy_cfg = telegram_config.proxy.clone();
+        // Key for the local TDLib database (authorization key + message cache). Empty on an
+        // installation created before encryption existed; `setup_database_encryption_key` then
+        // encrypts it in place once authorization completes.
+        let database_encryption_key = load_database_encryption_key();
+        let needs_key_migration = database_encryption_key.is_empty();
 
         while let Some(state) = self.auth_rx.recv().await {
             match state {
@@ -644,7 +692,7 @@ impl TgBackend {
                         false,
                         database_dir.clone(),
                         String::new(),
-                        String::new(),
+                        database_encryption_key.clone(),
                         use_file_database,
                         use_chat_info_database,
                         use_message_database,
@@ -660,7 +708,15 @@ impl TgBackend {
                     .await;
 
                     if let Err(error) = response {
-                        println!("{}", error.message);
+                        // Server-supplied text: strip control characters before it reaches the
+                        // terminal (this runs before the TUI, so it is printed verbatim).
+                        println!("{}", utils::sanitize_terminal_text(&error.message));
+                        if !database_encryption_key.is_empty() {
+                            println!(
+                                "If the database cannot be opened, the key file may not match the \
+                                 database. Remove the data directory to start a fresh session."
+                            );
+                        }
                     }
 
                     // Set up proxy before TDLib establishes connections
@@ -685,7 +741,7 @@ impl TgBackend {
                 AuthorizationState::WaitOtherDeviceConfirmation(x) => {
                     println!(
                         "Please confirm this login link on another device: {}",
-                        x.link
+                        utils::sanitize_terminal_text(&x.link)
                     );
                 }
                 AuthorizationState::WaitEmailAddress(_x) => {
@@ -725,19 +781,27 @@ impl TgBackend {
                     // x useless but contains the TOS if we want to show it
                     let first_name = ask_user("Please enter your first name: ");
                     let last_name = ask_user("Please enter your last name: ");
-                    functions::register_user(first_name, last_name, false, self.client_id)
-                        .await
-                        .unwrap();
+                    if let Err(e) =
+                        functions::register_user(first_name, last_name, false, self.client_id).await
+                    {
+                        println!("{}", utils::sanitize_terminal_text(&e.message));
+                    }
                 }
-                AuthorizationState::WaitPassword(_x) => {
-                    let password = ask_user("Please enter password: ");
-                    functions::check_authentication_password(password, self.client_id)
-                        .await
-                        .unwrap();
-                }
+                AuthorizationState::WaitPassword(_x) => loop {
+                    // Read without echo: a wrong password used to panic, and the password itself
+                    // was painted on the terminal and left in the scrollback.
+                    let password = ask_user_secret("Please enter password: ");
+                    match functions::check_authentication_password(password, self.client_id).await {
+                        Ok(_) => break,
+                        Err(e) => println!("{}", utils::sanitize_terminal_text(&e.message)),
+                    }
+                },
                 AuthorizationState::Ready => {
                     // Maybe block all until this state is reached
                     self.have_authorization = true;
+                    if needs_key_migration {
+                        self.setup_database_encryption_key().await;
+                    }
                     break;
                 }
                 AuthorizationState::LoggingOut => {
@@ -797,9 +861,9 @@ impl TgBackend {
         // Set a fairly low verbosity level. We mainly do this because tdlib_rs
         // requires to perform a random request with the client to start
         // receiving updates for it.
-        functions::set_log_verbosity_level(verbosity_level, self.client_id)
-            .await
-            .unwrap();
+        if let Err(e) = functions::set_log_verbosity_level(verbosity_level, self.client_id).await {
+            tracing::error!("Failed to set TDLib log verbosity level: {e:?}");
+        }
 
         // Create log file
         let log_stream_file = LogStreamFile {
@@ -842,14 +906,22 @@ impl TgBackend {
                         let update = update_dequeue.pop_front().unwrap();
                         match update.clone() {
                             Update::MessageSendSucceeded(update_message) => {
-                                tracing::info!("Message sent: {:?}", update_message);
+                                // Ids only: the log file is long-lived and world-readable by
+                                // default, so message bodies must not land in it.
+                                tracing::info!(
+                                    "Message sent: chat_id={} message_id={}",
+                                    update_message.message.chat_id,
+                                    update_message.message.id
+                                );
                             }
                             Update::MessageSendAcknowledged(update_message) => {
                                 tg_context
                                     .set_last_acknowledged_message_id(update_message.message_id);
                             }
                             Update::AuthorizationState(update) => {
-                                auth_tx.send(update.authorization_state).unwrap();
+                                if let Err(e) = auth_tx.send(update.authorization_state) {
+                                    tracing::error!("Failed to forward authorization state: {e}");
+                                }
                             }
                             Update::User(update_user) => {
                                 tg_context
@@ -1381,9 +1453,98 @@ impl TgBackend {
     }
 }
 
+/// Read the stored database encryption key, or an empty string when there is none yet (first run,
+/// or an installation created before the database was encrypted).
+fn load_database_encryption_key() -> String {
+    utils::tgt_database_key_path()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|key| key.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Report missing API credentials and stop. tgt no longer ships a shared api_id/api_hash pair, so
+/// a first run needs credentials the user registered themselves.
+fn exit_missing_api_credentials() -> ! {
+    eprintln!("tgt: no Telegram API credentials configured.");
+    eprintln!();
+    eprintln!("Register an application at https://my.telegram.org (API development tools), then");
+    eprintln!("either fill in telegram.toml in the tgt config directory:");
+    eprintln!("    api_id = \"1234567\"");
+    eprintln!("    api_hash = \"your api hash\"");
+    eprintln!("or export API_ID and API_HASH and set take_api_id_from_telegram_config and");
+    eprintln!("take_api_hash_from_telegram_config to false in app.toml.");
+    std::process::exit(1);
+}
+
 fn ask_user(string: &str) -> String {
     println!("{string}");
     let mut input = String::new();
-    std::io::stdin().read_line(&mut input).unwrap();
-    input.trim().to_string()
+    match std::io::stdin().read_line(&mut input) {
+        Ok(0) => {
+            eprintln!("tgt: end of input while logging in.");
+            std::process::exit(1);
+        }
+        Ok(_) => input.trim().to_string(),
+        Err(e) => {
+            eprintln!("tgt: failed to read input: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Prompt for a secret without echoing it.
+///
+/// Authorization runs before the TUI takes over, so the terminal is still in cooked mode with echo
+/// on: a plain `read_line` paints the 2FA password on screen and leaves it in the scrollback (and
+/// in any `script`/tmux capture). Raw mode is enabled for the duration of the prompt and the input
+/// is collected key by key without being echoed.
+fn ask_user_secret(prompt: &str) -> String {
+    use crossterm::event::{Event as CrosstermEvent, KeyCode, KeyEventKind, KeyModifiers};
+    use std::io::Write;
+
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+
+    if crossterm::terminal::enable_raw_mode().is_err() {
+        // Not a terminal (piped stdin): nothing to turn off, fall back to a plain read.
+        println!();
+        return ask_user("");
+    }
+
+    let mut secret = String::new();
+    loop {
+        match crossterm::event::read() {
+            Ok(CrosstermEvent::Key(key)) => {
+                if key.kind != KeyEventKind::Press {
+                    continue;
+                }
+                match key.code {
+                    KeyCode::Enter => break,
+                    KeyCode::Backspace => {
+                        secret.pop();
+                    }
+                    KeyCode::Esc => {
+                        secret.clear();
+                        break;
+                    }
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        let _ = crossterm::terminal::disable_raw_mode();
+                        println!();
+                        std::process::exit(130);
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        secret.push(c)
+                    }
+                    _ => {}
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+
+    let _ = crossterm::terminal::disable_raw_mode();
+    println!();
+    secret
 }

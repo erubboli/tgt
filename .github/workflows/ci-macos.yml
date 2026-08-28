@@ -124,7 +124,7 @@ jobs:
             echo "libz.a not found in /opt/homebrew or /usr/local; building zlib from source"
             ZLIB_BUILD_DIR="$(mktemp -d)"
             trap 'rm -rf "$ZLIB_BUILD_DIR"' EXIT
-            curl -L https://zlib.net/zlib-1.3.2.tar.gz | tar -xzf - -C "$ZLIB_BUILD_DIR"
+            curl --proto '=https' --tlsv1.2 -fL https://zlib.net/zlib-1.3.2.tar.gz | tar -xzf - -C "$ZLIB_BUILD_DIR"
             cd "$ZLIB_BUILD_DIR"/zlib-1.3.2
             ./configure --static --prefix="$ZLIB_BUILD_DIR/install"
             make -j"$(sysctl -n hw.ncpu)"
@@ -208,7 +208,7 @@ jobs:
               echo "libz.a not found; building zlib from source"
               ZLIB_BUILD_DIR="$(mktemp -d)"
               trap 'rm -rf "$ZLIB_BUILD_DIR"' EXIT
-              curl -L https://zlib.net/zlib-1.3.2.tar.gz | tar -xzf - -C "$ZLIB_BUILD_DIR"
+              curl --proto '=https' --tlsv1.2 -fL https://zlib.net/zlib-1.3.2.tar.gz | tar -xzf - -C "$ZLIB_BUILD_DIR"
               cd "$ZLIB_BUILD_DIR"/zlib-1.3.2
               ./configure --static --prefix="$ZLIB_BUILD_DIR/install"
               make -j"$(sysctl -n hw.ncpu)"

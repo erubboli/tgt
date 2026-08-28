@@ -1006,7 +1006,8 @@ async fn handle_cli(app_context: Arc<AppContext>, tg_backend: &mut TgBackend) ->
         };
         match tg_backend.search_chats(chat_name.to_string()).await {
             Ok(chat) => {
-                tracing::info!("Chat found: {:?}", chat);
+                // Count only: chat titles and ids are user data and the log file outlives the run.
+                tracing::info!("Chat search returned {} result(s)", chat.total_count);
                 let total_chats = chat.total_count;
                 let chats_vec = chat.chat_ids;
                 if total_chats == 0 {

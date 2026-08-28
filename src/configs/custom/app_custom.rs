@@ -107,8 +107,8 @@ impl AppConfig {
             AppError::InvalidAction(format!("Failed to serialize config to TOML: {}", e))
         })?;
 
-        // Write to file
-        fs::write(&config_path, toml_string)
+        // Write to file, owner-only: config files live next to telegram.toml, which holds secrets.
+        crate::utils::write_private(&config_path, toml_string)
             .map_err(|e| AppError::InvalidAction(format!("Failed to write config file: {}", e)))?;
 
         tracing::info!("Saved app config to {}", config_path.display());

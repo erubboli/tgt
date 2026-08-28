@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ### Added
 
+- Security: the local TDLib database (authorization key and message cache) is now encrypted. A random key is generated on the first successful login, stored as `db_key` in the config directory with owner-only permissions, and existing unencrypted databases are migrated in place without re-authenticating.
+- Security: `Security Audit` workflow running `cargo audit` against `Cargo.lock` on changes and weekly.
 - `static` feature to statically link `tdjson` (use with `download-tdlib` or `local-tdlib`); no runtime `tdjson` dependency needed. Powered by **tdlib-rs v1.4.0**.
 - CI: `static` feature combinations (`local-tdlib,static`, `download-tdlib,static`) in Linux, macOS, and Windows workflows.
 - CI: Android cross-compilation workflow (`aarch64-linux-android`, `x86_64-linux-android`) with static linking.
@@ -25,6 +27,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ### Changed
 
+- **Breaking, security:** `telegram.toml` no longer ships an `api_id`/`api_hash` pair shared by every installation. Register an application at <https://my.telegram.org> and fill the two fields in (or export `API_ID`/`API_HASH`); starting without credentials now prints instructions and exits instead of failing inside TDLib.
+- Security: config files that can hold secrets (`telegram.toml`, and everything written next to it) are created with owner-only permissions, as are the config, data and TDLib database directories (0600 / 0700 on Unix).
+- Security: the 2FA password prompt no longer echoes to the terminal, and a wrong password re-prompts instead of panicking.
+- Security: CI fetches build dependencies over HTTPS with certificate verification enabled (the Windows pkg-config/glib archives were fetched over plaintext HTTP with `curl -k`).
 - Upgraded **tdlib-rs** to v1.4.0 (new `static` feature, `ureq` replaces `reqwest`, Android support, `#[link]` attribute removed from tdjson FFI).
 - UI render-on-demand to reduce idle CPU while keeping Telegram-driven updates responsive.
 - Focus tracking uses atomics instead of a mutex for lock-free reads/writes.
@@ -34,6 +40,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ### Fixed
 
+- Security: the API hash, proxy password and MTProto secret were written to the log file on every start (`TelegramConfig`/`AppContext` debug output); they are now redacted. Message bodies, chat search results and `--send-message` arguments are no longer logged either.
+- Security: server-supplied text printed before the TUI starts (TDLib error messages, the login-confirmation link) is stripped of control characters, so it cannot drive the terminal.
+- Panics on malformed input: a non-numeric `api_id`, a `telegram.toml` missing keys, a failed registration, and a dropped authorization channel no longer abort the process.
 - Stack overflow in the prompt when wrapping at the window edge (`insert_newline` no longer recurses through `insert('\n')`).
 - Occasional startup hangs and chat list refresh hangs.
 - Chat search reliability and clearer failure feedback via the status bar.

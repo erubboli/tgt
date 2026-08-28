@@ -1,6 +1,8 @@
 use dirs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::{env, io};
+use std::{env, fs, io};
 
 pub const TGT: &str = "tgt";
 pub const TGT_CONFIG_DIR: &str = "TGT_CONFIG_DIR";
@@ -90,7 +92,8 @@ pub fn tgt_config_dir_paths_ordered() -> io::Result<Vec<PathBuf>> {
 pub fn tgt_config_dir() -> io::Result<PathBuf> {
     let config_dir = tgt_config_dir_path()?;
     if !config_dir.exists() {
-        std::fs::create_dir_all(&config_dir)?;
+        // 0700: this directory holds telegram.toml (API hash, proxy password) and the database key.
+        create_private_dir(&config_dir)?;
         tracing::info!("Created config directory at: {}", config_dir.display());
     }
     Ok(config_dir)
@@ -171,10 +174,121 @@ pub fn unwrap_or_fail<T, E: std::fmt::Debug>(result: Result<T, E>, msg: &str) ->
     }
 }
 
+/// Write `contents` to `path` and restrict the file to the current user (mode 0600 on Unix).
+/// Use this for any file that can hold a secret (`telegram.toml` carries the API hash and the
+/// proxy password; `db_key` carries the TDLib database encryption key). No-op permission-wise on
+/// platforms without Unix permissions, where the default ACL already limits access to the user
+/// profile.
+pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    fs::write(path, contents)?;
+    restrict_file_permissions(path)
+}
+
+/// Restrict an existing file to owner read/write (mode 0600 on Unix).
+pub fn restrict_file_permissions(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Create `path` (and any missing parents) and restrict it to the owner (mode 0700 on Unix).
+/// Used for the TDLib database directory, which holds the authorization key and the message cache.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// Path of the file holding the TDLib database encryption key.
+/// It lives in the config directory, not next to the database, so that copying or syncing the
+/// data directory alone does not also carry the key.
+pub fn tgt_database_key_path() -> io::Result<PathBuf> {
+    Ok(tgt_config_dir_path()?.join("db_key"))
+}
+
+/// Remove control characters from text that arrived over the network before printing it directly
+/// to the terminal. Without this, a server-supplied string could carry escape sequences that drive
+/// the terminal (move the cursor, rewrite earlier output, set the title). Text rendered through
+/// the TUI goes into ratatui's cell buffer instead and never reaches the terminal verbatim.
+pub fn sanitize_terminal_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+/// Encode bytes as standard base64. TDLib's JSON interface represents `bytes` fields (such as the
+/// database encryption key) as base64 strings, so keys have to be encoded before being handed over.
+pub fn base64_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn base64_encode_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn sanitize_terminal_text_drops_control_characters() {
+        // An escape sequence from the network must not reach the terminal as one.
+        assert_eq!(sanitize_terminal_text("a\u{1b}[31mb"), "a[31mb");
+        assert_eq!(sanitize_terminal_text("one\ntwo\r\n"), "onetwo");
+        assert_eq!(sanitize_terminal_text("tab\there"), "tab here");
+        assert_eq!(sanitize_terminal_text("plain text"), "plain text");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_and_create_private_dir_restrict_access() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+
+        let file = dir.path().join("telegram.toml");
+        write_private(&file, "api_hash = \"secret\"").unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let nested = dir.path().join("config");
+        create_private_dir(&nested).unwrap();
+        let dir_mode = std::fs::metadata(&nested).unwrap().permissions().mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
+    }
 
     #[test]
     fn resolve_tgt_paths_uses_legacy_when_exists() {

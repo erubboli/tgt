@@ -1,0 +1,49 @@
+name: Security Audit
+
+on:
+  push:
+    branches-ignore: [ 'dependabot/**' ]
+    tags-ignore: [ '**' ]
+    paths:
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.github/workflows/security-audit.yml'
+  pull_request:
+    branches: [ '**' ]
+    paths:
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.github/workflows/security-audit.yml'
+  # Advisories are published against dependencies that are already shipped, so this also runs on a
+  # schedule rather than only when the manifest changes.
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Cache cargo-audit
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}
+
+      - name: Install cargo-audit
+        run: |
+          if ! command -v cargo-audit >/dev/null; then
+            cargo install cargo-audit --locked
+          fi
+
+      # Checks Cargo.lock against the RustSec advisory database.
+      # Reads the lockfile only: no TDLib and no build needed.
+      - name: Audit dependencies
+        run: cargo audit --deny warnings

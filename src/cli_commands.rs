@@ -117,7 +117,8 @@ fn copy_bundled_config_to_user(overwrite_existing: bool, verbose: bool) -> std::
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&dest, content)?;
+            // 0600: telegram.toml holds the API hash and any proxy password.
+            crate::utils::write_private(&dest, content)?;
             if verbose {
                 println!("Created/updated: {}", dest.display());
             }

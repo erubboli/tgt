@@ -457,7 +457,7 @@ impl ConfigFile for KeymapConfig {
                 .map(|d| d.join("keymap.toml"));
             if let Some(path) = write_path {
                 if let Ok(toml) = toml::to_string_pretty(&merged) {
-                    if let Err(e) = std::fs::write(&path, toml) {
+                    if let Err(e) = crate::utils::write_private(&path, toml) {
                         tracing::warn!(
                             "Could not write merged keymap to {}: {}",
                             path.display(),

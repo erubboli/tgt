@@ -4641,6 +4641,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "futures",
+ "getrandom 0.2.16",
  "image",
  "lazy_static",
  "nucleo-matcher",

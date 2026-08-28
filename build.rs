@@ -17,11 +17,27 @@ fn tgt_build_paths() -> (std::path::PathBuf, std::path::PathBuf) {
     (config_dir, standard_tdlib)
 }
 
+/// Restrict a path created by this build script to the current user (no-op off Unix, where the
+/// user profile is already access-controlled). `telegram.toml` is where users put their API hash
+/// and proxy password, so these copies must not be created world-readable.
+fn restrict(path: &std::path::Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+}
+
 /// Copy default config files from manifest config/ into dest. Only copy files that don't exist (preserve user customizations).
 fn copy_default_config_into(config_dest: &std::path::Path, manifest_dir: &str) {
     let config_source = format!("{manifest_dir}/config");
 
     std::fs::create_dir_all(config_dest).unwrap();
+    restrict(config_dest, 0o700);
 
     for entry in std::fs::read_dir(&config_source).unwrap() {
         let entry = entry.unwrap();
@@ -37,6 +53,7 @@ fn copy_default_config_into(config_dest: &std::path::Path, manifest_dir: &str) {
                 dest_file.display()
             );
             std::fs::copy(path, &dest_file).unwrap();
+            restrict(&dest_file, 0o600);
         }
     }
 
@@ -44,12 +61,15 @@ fn copy_default_config_into(config_dest: &std::path::Path, manifest_dir: &str) {
     let themes_dest = config_dest.join("themes");
     if std::path::Path::new(&themes_source).exists() {
         std::fs::create_dir_all(&themes_dest).unwrap();
+        restrict(&themes_dest, 0o700);
         for entry in std::fs::read_dir(&themes_source).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
             if path.is_file() {
                 let file_name = path.file_name().unwrap().to_owned();
-                std::fs::copy(&path, themes_dest.join(&file_name)).unwrap();
+                let dest_file = themes_dest.join(&file_name);
+                std::fs::copy(&path, &dest_file).unwrap();
+                restrict(&dest_file, 0o600);
             }
         }
     }
@@ -105,6 +125,7 @@ fn main() -> std::io::Result<()> {
 
     let (_, tdlib_dest) = tgt_build_paths();
     std::fs::create_dir_all(&tdlib_dest).unwrap();
+    restrict(&tdlib_dest, 0o700);
 
     build_tdlib_if_native(Some(tdlib_dest.to_string_lossy().into_owned()));
 

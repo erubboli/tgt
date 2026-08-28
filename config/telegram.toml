@@ -1,7 +1,12 @@
-# Application identifier for Telegram API access, which can be obtained at https:my.telegram.org
-api_id = "94575"
-# Application identifier hash for Telegram API access, which can be obtained at https:my.telegram.org
-api_hash = "a3406de8d171bb422bb6ddf3bbd800e2"
+# Application identifier for Telegram API access. Register your own at https://my.telegram.org
+# (API development tools) and paste the values below, or export API_ID / API_HASH in the
+# environment and set take_api_id_from_telegram_config = false in app.toml.
+# These are deliberately empty: a credential shared by every installation means shared rate limits,
+# and one abusive user can get the application blocked for everyone.
+api_id = ""
+# Application identifier hash for Telegram API access, obtained together with api_id above.
+# This file may hold secrets, so tgt writes it with owner-only permissions (0600 on Unix).
+api_hash = ""
 # The path to the directory for the persistent database; if empty, the current working directory will be used
 # If is not overridden, the database will be in the `tgt` directory.
 # In Linux and MacOS, the path is:
